@@ -15,7 +15,11 @@
 //!   this child only, so an inherited value from an unrelated tool can neither
 //!   outrank the CLI login nor mix with a partially configured agent. With
 //!   nothing configured, that is the stored Claude CLI login. Nothing in the
-//!   backend or parent environment, or any credential store, changes.
+//!   backend or parent environment, or any credential store, changes;
+//! - out of scope: an endpoint or route configured WITHOUT its own credential
+//!   keeps the inherited environment untouched (the pre-existing behaviour),
+//!   because neutralising the credentials there would send the stored
+//!   claude.ai login to that endpoint.
 //!
 //! CLI contract (Claude Code 2.1.318, observed via `claude auth status --json`
 //! and a live `-p` probe):
@@ -82,6 +86,15 @@ pub(crate) fn resolve(has_cycloud_profile: bool, spawn_env: &[EnvVar]) -> Claude
     ClaudeAuthSource::CliLogin
 }
 
+fn configures_credential(spawn_env: &[EnvVar]) -> bool {
+    spawn_env
+        .iter()
+        .any(|entry| CLAUDE_CREDENTIAL_KEYS.contains(&entry.name.as_str()) && !entry.value.is_empty())
+}
+
+/// Variables that carry a credential (a subset of [`CLAUDE_AUTH_ENV_DEFAULTS`]).
+const CLAUDE_CREDENTIAL_KEYS: [&str; 3] = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"];
+
 /// Apply the resolved source to the spawn env: outside a CyCloud profile, add
 /// the neutral value for every auth/route variable the spawn does not set, so
 /// the inherited environment cannot contribute. The spawner applies
@@ -89,6 +102,14 @@ pub(crate) fn resolve(has_cycloud_profile: bool, spawn_env: &[EnvVar]) -> Claude
 /// explicit entry.
 pub(crate) fn apply(source: ClaudeAuthSource, spawn_env: &mut Vec<EnvVar>) {
     if source == ClaudeAuthSource::CycloudProfile {
+        return;
+    }
+    // An endpoint or route configured without its own credential keeps the
+    // inherited credentials exactly as before. Neutralising them there would
+    // make the CLI fall back to the stored claude.ai login and send it to that
+    // endpoint (2.1.318: an explicit `ANTHROPIC_BASE_URL` with empty
+    // credentials reports `authMethod: claude.ai`).
+    if source == ClaudeAuthSource::Configured && !configures_credential(spawn_env) {
         return;
     }
     for (name, neutral) in CLAUDE_AUTH_ENV_DEFAULTS {
@@ -153,8 +174,26 @@ mod tests {
     }
 
     #[test]
-    fn configured_variables_are_kept_and_everything_else_is_neutralised() {
-        for (name, _) in CLAUDE_AUTH_ENV_DEFAULTS {
+    fn an_endpoint_or_route_without_a_credential_keeps_the_inherited_environment() {
+        for name in [
+            "ANTHROPIC_BASE_URL",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_USE_VERTEX",
+            "CLAUDE_CODE_USE_FOUNDRY",
+        ] {
+            let configured = vec![var(name, "1")];
+            let (source, env) = resolved_env(false, configured.clone());
+            assert_eq!(source, ClaudeAuthSource::Configured, "{name}");
+            assert_eq!(
+                env, configured,
+                "{name}: the CLI login must never be sent to a configured endpoint"
+            );
+        }
+    }
+
+    #[test]
+    fn configured_credentials_are_kept_and_everything_else_is_neutralised() {
+        for name in CLAUDE_CREDENTIAL_KEYS {
             let configured = vec![var(name, "1"), var("AIONUI_USER_ID", "u")];
             let (source, env) = resolved_env(false, configured.clone());
             assert_eq!(source, ClaudeAuthSource::Configured, "{name}");
