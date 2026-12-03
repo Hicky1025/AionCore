@@ -2018,6 +2018,18 @@ pub async fn build_session_instance(
         }
     }
 
+    // Choose the claude credential source explicitly from this agent's own
+    // configuration; an inherited env credential must not outrank the CLI login.
+    if backend_label == "claude" {
+        use crate::services::claude_auth;
+        let source = claude_auth::resolve(
+            metadata.agent_source_info.claude_cycloud.is_some(),
+            &session_config.spawn_env,
+        );
+        claude_auth::apply(source, &mut session_config.spawn_env);
+        tracing::info!(conv_id = %conversation_id, auth_source = source.label(), "claude: auth source resolved");
+    }
+
     if let Some(profile) = &metadata.agent_source_info.claude_cycloud {
         crate::services::claude_cycloud::configure_session(profile, &mut session_config);
     }
@@ -4953,6 +4965,119 @@ mod build_mapping_tests {
             created_at: 0,
             updated_at: 0,
         }
+    }
+
+    /// Assemble a direct claude spawn for `metadata` and return the recorded
+    /// command (the recording spawner stops right after assembly).
+    async fn recorded_claude_spawn(metadata: &aionui_api_types::AgentMetadata) -> aionui_common::CommandSpec {
+        let config = AcpBuildExtra::default();
+        let broadcaster: Arc<dyn EventBroadcaster> = Arc::new(aionui_realtime::BroadcastEventBus::new(16));
+        let spawner = Arc::new(RecordingFailSpawner::default());
+        let runtime_env = [("AIONUI_CONVERSATION_ID".to_string(), "conv-auth".to_string())];
+        let result = build_session_instance(
+            "claude",
+            SessionBuildInputs {
+                conversation_id: "conv-auth".into(),
+                user_id: "user-1".into(),
+                workspace: std::env::current_dir()
+                    .expect("current directory")
+                    .to_string_lossy()
+                    .into_owned(),
+                config: &config,
+                metadata,
+                skill_delivery: Default::default(),
+                session_snapshot: None,
+                backend_session_id: None,
+                mcp_server_repo: None,
+                runtime_env: &runtime_env,
+                broadcaster,
+                catalog_writeback: None,
+                acp_session_repo: None,
+                prompt_dump_dir: None,
+                permission_hook_body: None,
+            },
+            spawner.clone(),
+        )
+        .await;
+        assert!(result.is_err(), "the recording spawner deliberately fails");
+        spawner.last_command().expect("direct claude backend must reach spawn")
+    }
+
+    /// The value the child finally receives for `name` (later entries win in
+    /// `ManagedProcess::spawn`), or `None` when the spawn leaves it inherited.
+    fn effective_env<'a>(command: &'a aionui_common::CommandSpec, name: &str) -> Option<&'a str> {
+        command
+            .env
+            .iter()
+            .rev()
+            .find(|entry| entry.name == name)
+            .map(|entry| entry.value.as_str())
+    }
+
+    fn agent_env(name: &str, value: &str) -> aionui_api_types::AgentEnvEntry {
+        aionui_api_types::AgentEnvEntry {
+            name: name.into(),
+            value: value.into(),
+            description: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn builtin_claude_spawn_selects_cli_login_over_inherited_credentials() {
+        let command = recorded_claude_spawn(&test_metadata(Some("claude"), None)).await;
+        let relay = crate::cc_switch::read_claude_provider_env();
+        for (name, neutral) in crate::services::claude_auth::CLAUDE_AUTH_ENV_DEFAULTS {
+            // A cc-switch relay on this machine is an explicit configuration
+            // and must be forwarded as configured; everything else is
+            // neutralised so an inherited value cannot outrank the CLI login.
+            let expected = relay.get(name).map_or(neutral, String::as_str);
+            assert_eq!(effective_env(&command, name), Some(expected), "{name}");
+        }
+        assert_eq!(effective_env(&command, "AIONUI_CONVERSATION_ID"), Some("conv-auth"));
+    }
+
+    #[tokio::test]
+    async fn claude_spawn_keeps_credentials_configured_on_the_agent() {
+        let mut metadata = test_metadata(Some("claude"), None);
+        metadata.env = vec![agent_env("ANTHROPIC_API_KEY", "agent-configured")];
+        let command = recorded_claude_spawn(&metadata).await;
+        assert_eq!(effective_env(&command, "ANTHROPIC_API_KEY"), Some("agent-configured"));
+        if crate::cc_switch::read_claude_provider_env().is_empty() {
+            for name in ["ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_BASE_URL"] {
+                assert_eq!(
+                    effective_env(&command, name),
+                    Some(""),
+                    "{name}: an inherited value must not mix with the configured key"
+                );
+            }
+            assert_eq!(effective_env(&command, "CLAUDE_CODE_USE_BEDROCK"), Some("0"));
+        }
+    }
+
+    #[tokio::test]
+    async fn cycloud_profile_spawn_keeps_its_glm_endpoint_and_key() {
+        let mut metadata = test_metadata(Some("claude"), None);
+        metadata.agent_source_info.claude_cycloud = Some(aionui_api_types::ClaudeCycloudProfile {
+            provider_id: "provider-1".into(),
+            model: "GLM-test".into(),
+            context_limit: None,
+            disable_web_search: true,
+        });
+        // What factory/acp.rs injects for a profile.
+        metadata.env = crate::services::claude_cycloud::environment(
+            metadata.agent_source_info.claude_cycloud.as_ref().unwrap(),
+            "https://genai.mlplatform.apis.platform.cycloud.jp".into(),
+            "profile-key".into(),
+            "/tmp/claude-cycloud-profile".into(),
+        )
+        .unwrap();
+        let command = recorded_claude_spawn(&metadata).await;
+        assert_eq!(
+            effective_env(&command, "ANTHROPIC_BASE_URL"),
+            Some("https://genai.mlplatform.apis.platform.cycloud.jp")
+        );
+        assert_eq!(effective_env(&command, "ANTHROPIC_API_KEY"), Some("profile-key"));
+        assert_eq!(effective_env(&command, "ANTHROPIC_MODEL"), Some("GLM-test"));
     }
 
     #[tokio::test]
