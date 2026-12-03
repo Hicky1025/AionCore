@@ -367,6 +367,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn model_context_limits_round_trip_and_clear_independently() {
+        let service = setup().await;
+        let mut req = sample_create_request();
+        req.model_settings = serde_json::from_value(serde_json::json!({
+            "glm": {"context_limit": 131072}, "qwen": {"context_limit": 32768}
+        }))
+        .unwrap();
+        let saved = service.create(TEST_USER_ID, req).await.unwrap();
+        let listed = service.list(TEST_USER_ID).await.unwrap();
+        assert_eq!(listed[0].model_settings, saved.model_settings);
+        let mut settings = saved.model_settings;
+        settings.get_mut("glm").unwrap().context_limit = None;
+        let updated = service
+            .update(
+                TEST_USER_ID,
+                &saved.id,
+                UpdateProviderRequest {
+                    model_settings: Some(settings),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(updated.model_settings["glm"].context_limit.is_none());
+        assert_eq!(updated.model_settings["qwen"].context_limit.unwrap().get(), 32768);
+    }
+
+    #[tokio::test]
     async fn generation_settings_survive_storage_and_invalid_values_are_rejected() {
         let service = setup().await;
         let mut req = sample_create_request();

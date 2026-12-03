@@ -88,6 +88,7 @@ impl ProviderHealthCheckService {
         };
 
         Ok(AionrsResolvedConfig {
+            context_limit: model_overrides.context_limit,
             provider,
             api_key,
             model: model_id.to_owned(),

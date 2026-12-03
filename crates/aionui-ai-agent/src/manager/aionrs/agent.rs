@@ -9,6 +9,7 @@ use aion_agent::bootstrap::AgentBootstrap;
 use aion_agent::engine::AgentEngine;
 use aion_agent::output::OutputSink;
 use aion_agent::session::Session;
+use aion_config::compact::CompactConfig;
 use aion_config::compat::ProviderCompat;
 use aion_config::config::{CliArgs, Config, McpServerConfig, ProviderType};
 use aion_mcp::manager::McpManager;
@@ -56,6 +57,19 @@ fn resolve_aionui_config(cli_args: &CliArgs) -> Result<Config, AgentError> {
     config.compat.transport.model_max_tokens = default_transport.model_max_tokens;
 
     Ok(config)
+}
+
+/// Apply a local budget without adding unsupported fields to provider requests.
+fn apply_context_limit(compact: &mut CompactConfig, context_limit: Option<u32>) {
+    let Some(limit) = context_limit else { return };
+    let limit = limit as usize;
+    compact.context_window = limit;
+    // Fixed 200k-window reserves would consume smaller windows entirely.
+    compact.output_reserve = compact.output_reserve.min(limit / 4);
+    compact.autocompact_buffer = compact.autocompact_buffer.min(limit / 10);
+    compact.emergency_buffer = compact.emergency_buffer.min(limit / 20);
+    compact.autocompact_threshold_pct = None;
+    compact.enabled = true;
 }
 
 #[derive(Clone, Debug)]
@@ -195,6 +209,13 @@ impl AionrsAgentManager {
         };
 
         let mut config = resolve_aionui_config(&cli_args)?;
+        apply_context_limit(&mut config.compact, config_extra.context_limit);
+        info!(
+            conversation_id = %conversation_id,
+            context_window = config.compact.context_window,
+            context_source = if config_extra.context_limit.is_some() { "model_settings" } else { "runtime_default" },
+            "Resolved local context budget"
+        );
 
         // Backend-specific overrides
         config.bedrock = config_extra.bedrock_config;

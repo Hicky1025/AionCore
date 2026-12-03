@@ -24,6 +24,7 @@ async fn assert_no_stop_signal(agent: &AionrsAgentManager) {
 
 fn make_test_config() -> AionrsResolvedConfig {
     AionrsResolvedConfig {
+        context_limit: None,
         provider: "anthropic".into(),
         api_key: "sk-test-key".into(),
         model: "claude-sonnet-4-20250514".into(),
@@ -342,4 +343,37 @@ async fn runtime_can_emit_error_and_finish() {
         AgentStreamEvent::Finish(_) => {}
         other => panic!("Expected Finish, got {:?}", other),
     }
+}
+
+#[test]
+fn model_context_limit_scales_reserves_for_small_windows() {
+    let mut compact = CompactConfig::default();
+    compact.autocompact_threshold_pct = Some(99);
+    compact.enabled = false;
+    apply_context_limit(&mut compact, Some(8192));
+    assert_eq!(compact.context_window, 8192);
+    assert_eq!(compact.output_reserve, 2048);
+    assert_eq!(compact.autocompact_buffer, 819);
+    assert_eq!(compact.emergency_buffer, 409);
+    assert!(compact.enabled);
+    assert_eq!(compact.autocompact_threshold_pct, None);
+}
+
+#[test]
+fn absent_context_limit_preserves_runtime_policy() {
+    let mut compact = CompactConfig::default();
+    compact.context_window = 123456;
+    compact.enabled = false;
+    let before = serde_json::to_value(&compact).unwrap();
+    apply_context_limit(&mut compact, None);
+    assert_eq!(serde_json::to_value(compact).unwrap(), before);
+}
+
+#[test]
+fn large_context_limit_keeps_normal_reserves() {
+    let mut compact = CompactConfig::default();
+    apply_context_limit(&mut compact, Some(262144));
+    assert_eq!(compact.context_window, 262144);
+    assert_eq!(compact.output_reserve, 20000);
+    assert_eq!(compact.autocompact_buffer, 13000);
 }

@@ -51,6 +51,9 @@ pub enum ModelImageInputCapability {
 /// Missing values retain automatic capability and protocol resolution.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ModelSettings {
+    /// Local context budget in tokens; never serialized into a provider request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_limit: Option<std::num::NonZeroU32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<GenerationSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -996,5 +999,25 @@ mod tests {
         assert_eq!(json["error_kind"], "unauthorized");
         assert_eq!(json["http_status"], 401);
         assert!(json.get("timeout_stage").is_none());
+    }
+}
+
+#[cfg(test)]
+mod context_limit_tests {
+    use super::*;
+
+    #[test]
+    fn model_context_limit_requires_a_positive_u32_integer() {
+        for raw in ["0", "-1", "1.5", "4294967296", "\"128000\""] {
+            let json = format!("{{\"context_limit\":{raw}}}");
+            assert!(serde_json::from_str::<ModelSettings>(&json).is_err(), "accepted {raw}");
+        }
+        for raw in ["{}", "{\"context_limit\":null}"] {
+            let value: ModelSettings = serde_json::from_str(raw).unwrap();
+            assert!(value.context_limit.is_none());
+        }
+        let value: ModelSettings = serde_json::from_str("{\"context_limit\":131072}").unwrap();
+        assert_eq!(value.context_limit.unwrap().get(), 131072);
+        assert_eq!(serde_json::to_value(value).unwrap()["context_limit"], 131072);
     }
 }

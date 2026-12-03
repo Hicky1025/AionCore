@@ -192,6 +192,7 @@ pub(super) async fn build(
     )?;
 
     let config = AionrsResolvedConfig {
+        context_limit: model_overrides.context_limit,
         provider,
         api_key,
         model: model_id,
@@ -497,6 +498,7 @@ fn rewrite_openai_api_url(url: &str, mode: OpenAiApiMode) -> Option<String> {
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ModelCompatOverrides {
+    pub(crate) context_limit: Option<u32>,
     pub(crate) generation: Option<GenerationSettings>,
     pub(crate) image_input: Option<ImageInputCapability>,
     pub(crate) openai_api_mode: Option<OpenAiApiMode>,
@@ -517,6 +519,7 @@ pub(crate) fn resolve_model_compat_overrides(
         generation.validate().map_err(AgentError::bad_request)?;
     }
     Ok(ModelCompatOverrides {
+        context_limit: settings.context_limit.map(std::num::NonZeroU32::get),
         generation: settings.generation.clone(),
         image_input: settings.image_input.map(|value| match value {
             ModelImageInputCapability::Supported => ImageInputCapability::Supported,
@@ -2415,5 +2418,28 @@ mod tests {
         }
 
         assert_eq!(overrides.system_prompt.as_deref(), Some("Be concise."));
+    }
+}
+
+#[cfg(test)]
+mod context_budget_tests {
+    use super::*;
+
+    #[test]
+    fn resolves_only_the_selected_models_local_budget() {
+        let settings = r#"{"glm":{"context_limit":131072},"qwen":{"context_limit":32768}}"#;
+        assert_eq!(
+            resolve_model_compat_overrides("glm", settings).unwrap().context_limit,
+            Some(131072)
+        );
+        assert_eq!(
+            resolve_model_compat_overrides("qwen", settings).unwrap().context_limit,
+            Some(32768)
+        );
+        assert_eq!(
+            resolve_model_compat_overrides("other", settings).unwrap().context_limit,
+            None
+        );
+        assert!(resolve_model_compat_overrides("glm", r#"{"glm":{"context_limit":0}}"#).is_err());
     }
 }
