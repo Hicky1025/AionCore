@@ -8,35 +8,47 @@
 //! explicitly, kept working.
 //!
 //! Selection is fixed per launch path, never a retry or fallback:
-//! - a CyCloud profile keeps its own provider credentials;
-//! - credentials configured for this agent (agent env overrides or the
-//!   cc-switch provider env) are used as configured;
-//! - otherwise the stored Claude CLI login is used, and the inherited
-//!   credential/endpoint variables are blanked for this child only. Nothing
-//!   in the backend or parent environment, or any credential store, changes.
+//! - a CyCloud profile keeps its own provider environment untouched;
+//! - otherwise only what this spawn sets explicitly (agent env overrides or
+//!   the cc-switch provider env) decides auth and route. Every credential,
+//!   endpoint and provider-route variable it does not set is neutralised for
+//!   this child only, so an inherited value from an unrelated tool can neither
+//!   outrank the CLI login nor mix with a partially configured agent. With
+//!   nothing configured, that is the stored Claude CLI login. Nothing in the
+//!   backend or parent environment, or any credential store, changes.
 //!
 //! CLI contract (Claude Code 2.1.318, observed via `claude auth status --json`
-//! and a live `-p` probe): an empty `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`
-//! and `CLAUDE_CODE_OAUTH_TOKEN` leave `apiKeySource` unset and select the
-//! `claude.ai` login, and an empty `ANTHROPIC_BASE_URL` reaches the default
-//! endpoint. The CyCloud profile relies on the same empty-value contract.
+//! and a live `-p` probe):
+//! - empty `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and
+//!   `CLAUDE_CODE_OAUTH_TOKEN` leave `apiKeySource` unset and select the
+//!   `claude.ai` login; an empty `ANTHROPIC_BASE_URL` reaches the default
+//!   endpoint;
+//! - an inherited `ANTHROPIC_API_KEY` stays an `apiKeySource` even when an
+//!   explicit `ANTHROPIC_AUTH_TOKEN` is set, so partial configuration mixes;
+//! - `CLAUDE_CODE_USE_{BEDROCK,VERTEX,FOUNDRY}=1` switch `apiProvider` away
+//!   from first party, and `=0` keeps the `claude.ai` login.
+//!
+//! The CyCloud profile relies on the same neutral values.
 
 use aionui_common::EnvVar;
 
-/// Variables that choose the credential or the endpoint the credential is
-/// sent to. Any of them set for the agent means its auth is configured.
-pub(crate) const CLAUDE_AUTH_ENV_KEYS: [&str; 4] = [
-    "ANTHROPIC_API_KEY",
-    "ANTHROPIC_AUTH_TOKEN",
-    "CLAUDE_CODE_OAUTH_TOKEN",
-    "ANTHROPIC_BASE_URL",
+/// Variables that choose the credential, the endpoint or the provider route,
+/// each with the value that neutralises it when this spawn does not set it.
+pub(crate) const CLAUDE_AUTH_ENV_DEFAULTS: [(&str, &str); 7] = [
+    ("ANTHROPIC_API_KEY", ""),
+    ("ANTHROPIC_AUTH_TOKEN", ""),
+    ("CLAUDE_CODE_OAUTH_TOKEN", ""),
+    ("ANTHROPIC_BASE_URL", ""),
+    ("CLAUDE_CODE_USE_BEDROCK", "0"),
+    ("CLAUDE_CODE_USE_VERTEX", "0"),
+    ("CLAUDE_CODE_USE_FOUNDRY", "0"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClaudeAuthSource {
     /// Isolated CyCloud profile with its own provider credentials.
     CycloudProfile,
-    /// Credentials configured for this agent (agent env or cc-switch).
+    /// Auth or route configured for this agent (agent env or cc-switch).
     Configured,
     /// The stored Claude CLI login; inherited credentials are not used.
     CliLogin,
@@ -53,31 +65,41 @@ impl ClaudeAuthSource {
 }
 
 /// Decide the auth source from what this spawn configures explicitly. The
-/// inherited process environment is deliberately not an input.
+/// inherited process environment is deliberately not an input, and an
+/// explicit neutral value (empty, or `0` for a route flag) configures nothing.
 pub(crate) fn resolve(has_cycloud_profile: bool, spawn_env: &[EnvVar]) -> ClaudeAuthSource {
     if has_cycloud_profile {
         return ClaudeAuthSource::CycloudProfile;
     }
-    if spawn_env
-        .iter()
-        .any(|entry| CLAUDE_AUTH_ENV_KEYS.contains(&entry.name.as_str()))
-    {
+    let configures = |entry: &EnvVar| {
+        CLAUDE_AUTH_ENV_DEFAULTS
+            .iter()
+            .any(|(name, neutral)| entry.name == *name && entry.value != *neutral && !entry.value.is_empty())
+    };
+    if spawn_env.iter().any(configures) {
         return ClaudeAuthSource::Configured;
     }
     ClaudeAuthSource::CliLogin
 }
 
-/// Apply the resolved source to the spawn env. Only [`ClaudeAuthSource::CliLogin`]
-/// adds entries: blank overrides that win over the inherited environment
-/// because the spawner applies `spawn_env` last.
+/// Apply the resolved source to the spawn env: outside a CyCloud profile, add
+/// the neutral value for every auth/route variable the spawn does not set, so
+/// the inherited environment cannot contribute. The spawner applies
+/// `spawn_env` last, so these win over inherited values and never displace an
+/// explicit entry.
 pub(crate) fn apply(source: ClaudeAuthSource, spawn_env: &mut Vec<EnvVar>) {
-    if source != ClaudeAuthSource::CliLogin {
+    if source == ClaudeAuthSource::CycloudProfile {
         return;
     }
-    spawn_env.extend(CLAUDE_AUTH_ENV_KEYS.iter().map(|name| EnvVar {
-        name: (*name).to_string(),
-        value: String::new(),
-    }));
+    for (name, neutral) in CLAUDE_AUTH_ENV_DEFAULTS {
+        if spawn_env.iter().any(|entry| entry.name == name) {
+            continue;
+        }
+        spawn_env.push(EnvVar {
+            name: name.to_string(),
+            value: neutral.to_string(),
+        });
+    }
 }
 
 #[cfg(test)]
@@ -97,16 +119,18 @@ mod tests {
         (source, env)
     }
 
+    fn neutral_entries() -> Vec<EnvVar> {
+        CLAUDE_AUTH_ENV_DEFAULTS.iter().map(|(n, v)| var(n, v)).collect()
+    }
+
     #[test]
-    fn unconfigured_claude_uses_cli_login_and_blanks_every_inherited_auth_variable() {
+    fn unconfigured_claude_uses_cli_login_and_neutralises_every_inherited_auth_variable() {
         let runtime = vec![var("AIONUI_CONVERSATION_ID", "conv-1")];
         let (source, env) = resolved_env(false, runtime);
         assert_eq!(source, ClaudeAuthSource::CliLogin);
         assert_eq!(source.label(), "cli-login");
         assert_eq!(env[0], var("AIONUI_CONVERSATION_ID", "conv-1"));
-        let blanked: Vec<&str> = env[1..].iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(blanked, CLAUDE_AUTH_ENV_KEYS);
-        assert!(env[1..].iter().all(|e| e.value.is_empty()));
+        assert_eq!(env[1..].to_vec(), neutral_entries());
     }
 
     #[test]
@@ -129,13 +153,23 @@ mod tests {
     }
 
     #[test]
-    fn any_configured_auth_variable_is_kept_as_configured() {
-        for name in CLAUDE_AUTH_ENV_KEYS {
-            let configured = vec![var(name, "configured"), var("AIONUI_USER_ID", "u")];
+    fn configured_variables_are_kept_and_everything_else_is_neutralised() {
+        for (name, _) in CLAUDE_AUTH_ENV_DEFAULTS {
+            let configured = vec![var(name, "1"), var("AIONUI_USER_ID", "u")];
             let (source, env) = resolved_env(false, configured.clone());
             assert_eq!(source, ClaudeAuthSource::Configured, "{name}");
-            assert_eq!(env, configured, "{name} must not be blanked or duplicated");
+            assert_eq!(env[..2].to_vec(), configured, "{name} must stay first and unchanged");
+            let rest: Vec<EnvVar> = neutral_entries().into_iter().filter(|e| e.name != name).collect();
+            assert_eq!(env[2..].to_vec(), rest, "{name}: inherited peers must not mix in");
         }
+    }
+
+    #[test]
+    fn explicit_neutral_values_configure_nothing() {
+        let env = vec![var("ANTHROPIC_API_KEY", ""), var("CLAUDE_CODE_USE_BEDROCK", "0")];
+        assert_eq!(resolve(false, &env), ClaudeAuthSource::CliLogin);
+        let (_, env) = resolved_env(false, env);
+        assert_eq!(env.iter().filter(|e| e.name == "ANTHROPIC_API_KEY").count(), 1);
     }
 
     #[test]

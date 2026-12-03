@@ -5025,23 +5025,13 @@ mod build_mapping_tests {
     #[tokio::test]
     async fn builtin_claude_spawn_selects_cli_login_over_inherited_credentials() {
         let command = recorded_claude_spawn(&test_metadata(Some("claude"), None)).await;
-        if crate::cc_switch::read_claude_provider_env().is_empty() {
-            for name in crate::services::claude_auth::CLAUDE_AUTH_ENV_KEYS {
-                assert_eq!(
-                    effective_env(&command, name),
-                    Some(""),
-                    "{name} must be blanked so an inherited value cannot outrank the CLI login"
-                );
-            }
-        } else {
-            // A cc-switch relay on this machine is an explicit configuration:
-            // it must be forwarded as configured, never blanked.
-            assert!(
-                crate::services::claude_auth::CLAUDE_AUTH_ENV_KEYS
-                    .iter()
-                    .all(|name| effective_env(&command, name) != Some("")),
-                "configured cc-switch credentials must not be blanked"
-            );
+        let relay = crate::cc_switch::read_claude_provider_env();
+        for (name, neutral) in crate::services::claude_auth::CLAUDE_AUTH_ENV_DEFAULTS {
+            // A cc-switch relay on this machine is an explicit configuration
+            // and must be forwarded as configured; everything else is
+            // neutralised so an inherited value cannot outrank the CLI login.
+            let expected = relay.get(name).map_or(neutral, String::as_str);
+            assert_eq!(effective_env(&command, name), Some(expected), "{name}");
         }
         assert_eq!(effective_env(&command, "AIONUI_CONVERSATION_ID"), Some("conv-auth"));
     }
@@ -5056,10 +5046,11 @@ mod build_mapping_tests {
             for name in ["ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_BASE_URL"] {
                 assert_eq!(
                     effective_env(&command, name),
-                    None,
-                    "{name}: a configured agent must not receive login blanking"
+                    Some(""),
+                    "{name}: an inherited value must not mix with the configured key"
                 );
             }
+            assert_eq!(effective_env(&command, "CLAUDE_CODE_USE_BEDROCK"), Some("0"));
         }
     }
 
