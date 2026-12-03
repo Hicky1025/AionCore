@@ -68,7 +68,30 @@ pub(super) async fn build(
 
     // Resolve the catalog row — prefer explicit agent_id, fall
     // back to a vendor-label match for legacy payloads.
-    let meta = resolve_catalog_metadata(&deps.agent_registry, &config, &ctx.user_id).await?;
+    let mut meta = resolve_catalog_metadata(&deps.agent_registry, &config, &ctx.user_id).await?;
+
+    if let Some(profile) = &meta.agent_source_info.claude_cycloud {
+        use sha2::{Digest, Sha256};
+        let provider =
+            crate::services::claude_cycloud::load_provider(deps.provider_repo.as_ref(), &ctx.user_id, profile).await?;
+        let api_key = aionui_common::decrypt_string(&provider.api_key_encrypted, &deps.encryption_key)
+            .map_err(|_| AgentError::internal("Could not decrypt Claude CyCloud credential"))?;
+        let scope = format!(
+            "{:x}",
+            Sha256::digest(format!("{}\0{}", ctx.user_id, meta.id).as_bytes())
+        );
+        let config_dir = deps.data_dir.join("claude-cycloud").join(scope);
+        tokio::fs::create_dir_all(&config_dir)
+            .await
+            .map_err(|_| AgentError::internal("Could not create Claude CyCloud profile directory"))?;
+        meta.env.extend(crate::services::claude_cycloud::environment(
+            profile,
+            crate::services::claude_cycloud::base_url(&provider.base_url)?,
+            api_key,
+            config_dir.to_string_lossy().into_owned(),
+        )?);
+        tracing::info!(agent_id = %meta.id, model = %profile.model, "resolved isolated Claude CyCloud profile");
+    }
 
     // Trust the catalog row over the client-supplied `backend` when an
     // `agent_id` was provided. The frontend collapses row-scoped rows

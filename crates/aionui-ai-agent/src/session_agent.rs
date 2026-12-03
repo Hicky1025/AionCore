@@ -2005,7 +2005,7 @@ pub async fn build_session_instance(
     // GAP #5 — claude cc-switch provider env: inject ANTHROPIC_BASE_URL /
     // ANTHROPIC_AUTH_TOKEN (third-party relay creds) into the spawn, mirroring the
     // legacy ACP-claude path. Empty (no cc-switch config) = byte-identical spawn.
-    if backend_label == "claude" {
+    if backend_label == "claude" && metadata.agent_source_info.claude_cycloud.is_none() {
         let provider_env = crate::cc_switch::read_claude_provider_env();
         if !provider_env.is_empty() {
             let keys: Vec<String> = provider_env.keys().cloned().collect();
@@ -2016,6 +2016,10 @@ pub async fn build_session_instance(
             );
             tracing::info!(conv_id = %conversation_id, ?keys, "cc-switch: provider env injected into claude spawn");
         }
+    }
+
+    if let Some(profile) = &metadata.agent_source_info.claude_cycloud {
+        crate::services::claude_cycloud::configure_session(profile, &mut session_config);
     }
 
     // GAP #6 — codex sandbox + approval policy resolved from the requested mode
@@ -2159,7 +2163,7 @@ fn resolve_session_cli_program(
     backend_label: &str,
     metadata: &aionui_api_types::AgentMetadata,
 ) -> Option<std::path::PathBuf> {
-    if metadata.has_command_override {
+    if metadata.has_command_override || metadata.agent_source_info.claude_cycloud.is_some() {
         return metadata.resolved_command.clone().or_else(|| {
             metadata
                 .command

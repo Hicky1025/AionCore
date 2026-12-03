@@ -199,11 +199,25 @@ async fn run_probe(
 ) -> AvailabilitySnapshot {
     let started_at = now_ms();
     let start = Instant::now();
+    if let Some(profile) = &meta.agent_source_info.claude_cycloud
+        && let Err(error) = super::claude_cycloud::load_provider(provider_repo.as_ref(), user_id, profile).await
+    {
+        return AvailabilitySnapshot {
+            status: "offline",
+            kind: kind_str(kind),
+            error_code: Some("no_provider".into()),
+            error_message: Some(error.to_string()),
+            guidance: None,
+            latency_ms: start.elapsed().as_millis() as i64,
+            checked_at: started_at,
+        };
+    }
     // Advisory for an agent that probes ONLINE; stays None for every path that
     // has nothing extra to say.
     let mut guidance: Option<String> = None;
 
-    let (status, error_code, error_message) = if meta.agent_source == AgentSource::Builtin
+    let (status, error_code, error_message) = if (meta.agent_source == AgentSource::Builtin
+        || meta.agent_source_info.claude_cycloud.is_some())
         && matches!(
             meta.backend.as_deref(),
             Some("claude") | Some("codex") | Some("antigravity")
@@ -334,12 +348,7 @@ async fn run_probe(
 
     AvailabilitySnapshot {
         status,
-        kind: match kind {
-            AgentSnapshotCheckKind::Startup => "startup",
-            AgentSnapshotCheckKind::Scheduled => "scheduled",
-            AgentSnapshotCheckKind::Manual => "manual",
-            AgentSnapshotCheckKind::Session => "session",
-        },
+        kind: kind_str(kind),
         error_code,
         error_message,
         guidance,
@@ -399,6 +408,15 @@ impl AgentAvailabilityFeedbackPort for AgentAvailabilityService {
         message: &str,
     ) -> Result<(), AgentError> {
         AgentAvailabilityService::record_session_failure(self, user_id, agent_id, code, message).await
+    }
+}
+
+fn kind_str(kind: AgentSnapshotCheckKind) -> &'static str {
+    match kind {
+        AgentSnapshotCheckKind::Startup => "startup",
+        AgentSnapshotCheckKind::Scheduled => "scheduled",
+        AgentSnapshotCheckKind::Manual => "manual",
+        AgentSnapshotCheckKind::Session => "session",
     }
 }
 
@@ -635,6 +653,7 @@ mod tests {
                 bridge_binary: Some("npx".into()),
                 hub_package_id: None,
                 version: None,
+                claude_cycloud: None,
             },
             enabled: true,
             available: true,

@@ -51,6 +51,9 @@ impl AgentService {
         req: CustomAgentUpsertRequest,
     ) -> Result<AgentMetadata, AgentError> {
         validate_upsert(&req)?;
+        if let Some(profile) = &req.claude_cycloud {
+            super::claude_cycloud::load_provider(self.provider_repo.as_ref(), user_id, profile).await?;
+        }
         probe_or_reject(&req).await?;
 
         let id = generate_short_id();
@@ -75,6 +78,16 @@ impl AgentService {
         if existing.agent_source != "custom" {
             return Err(AgentError::forbidden(
                 "Only custom agents can be edited via this endpoint",
+            ));
+        }
+        if let Some(profile) = &req.claude_cycloud {
+            super::claude_cycloud::load_provider(self.provider_repo.as_ref(), user_id, profile).await?;
+        } else if existing.agent_source_info.as_deref().is_some_and(|info| {
+            serde_json::from_str::<aionui_api_types::AgentSourceInfo>(info)
+                .is_ok_and(|info| info.claude_cycloud.is_some())
+        }) {
+            return Err(AgentError::bad_request(
+                "Use the Claude CyCloud profile editor for this agent",
             ));
         }
         probe_or_reject(&req).await?;
@@ -163,9 +176,13 @@ impl AgentService {
             .map(|v| serde_json::to_string(v).map_err(|e| AgentError::internal(format!("encode behavior_policy: {e}"))))
             .transpose()?;
 
-        let source_info = serde_json::json!({
-            "binary_name": first_token(&req.command),
+        let mut source_info = serde_json::json!({
+            "binary_name": if req.claude_cycloud.is_some() { req.command.trim() } else { first_token(&req.command) },
         });
+        if let Some(profile) = &req.claude_cycloud {
+            source_info["claude_cycloud"] = serde_json::to_value(profile)
+                .map_err(|_| AgentError::internal("Could not encode Claude CyCloud profile"))?;
+        }
         let source_info_json = source_info.to_string();
 
         let params = UpsertAgentMetadataParams {
@@ -175,7 +192,7 @@ impl AgentService {
             name_i18n: None,
             description: advanced.description.as_deref(),
             description_i18n: None,
-            backend: None,
+            backend: req.claude_cycloud.as_ref().map(|_| "claude"),
             agent_type: "acp",
             agent_source: "custom",
             agent_source_info: Some(&source_info_json),
@@ -186,7 +203,11 @@ impl AgentService {
             native_skills_dirs: native_skills_dirs_json.as_deref(),
             skill_delivery: None,
             behavior_policy: behavior_policy_json.as_deref(),
-            yolo_id: advanced.yolo_id.as_deref(),
+            yolo_id: if req.claude_cycloud.is_some() {
+                Some("bypassPermissions")
+            } else {
+                advanced.yolo_id.as_deref()
+            },
             agent_capabilities: None,
             auth_methods: None,
             config_options: None,
@@ -223,6 +244,11 @@ fn validate_upsert(req: &CustomAgentUpsertRequest) -> Result<(), AgentError> {
     if req.command.trim().is_empty() {
         return Err(AgentError::bad_request("command must not be empty"));
     }
+    if req.claude_cycloud.is_some() && (!req.args.is_empty() || !req.env.is_empty() || req.advanced.is_some()) {
+        return Err(AgentError::bad_request(
+            "Claude CyCloud profiles use dedicated settings; args, env and advanced must be empty",
+        ));
+    }
     Ok(())
 }
 
@@ -235,6 +261,13 @@ async fn probe_or_reject(req: &CustomAgentUpsertRequest) -> Result<(), AgentErro
     if std::env::var("AIONUI_BYPASS_PROBE").is_ok() {
         tracing::warn!("AIONUI_BYPASS_PROBE set — skipping custom agent probe. Test-only.");
         return Ok(());
+    }
+
+    if req.claude_cycloud.is_some() {
+        return crate::cli_probe::resolve_and_validate_command(req.command.trim())
+            .await
+            .map(|_| ())
+            .map_err(|error| AgentError::bad_request(format!("cli_not_found: {}", error.detail())));
     }
 
     let env_map: HashMap<String, String> = req.env.iter().map(|e| (e.name.clone(), e.value.clone())).collect();

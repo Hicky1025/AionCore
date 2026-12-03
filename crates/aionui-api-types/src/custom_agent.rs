@@ -7,6 +7,7 @@
 //! PRD).
 
 use serde::{Deserialize, Serialize};
+use std::num::NonZeroU32;
 
 use crate::agent_discovery::{AgentEnvEntry, BehaviorPolicy};
 
@@ -47,6 +48,24 @@ pub struct CustomAgentUpsertRequest {
     pub env: Vec<AgentEnvEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advanced: Option<CustomAgentAdvancedOverrides>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_cycloud: Option<ClaudeCycloudProfile>,
+}
+
+/// A direct Claude Code profile backed by an encrypted, user-owned provider.
+/// Credentials stay in the provider table, never in the agent's environment JSON.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClaudeCycloudProfile {
+    pub provider_id: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_limit: Option<NonZeroU32>,
+    #[serde(default = "disable_web_search_by_default")]
+    pub disable_web_search: bool,
+}
+
+fn disable_web_search_by_default() -> bool {
+    true
 }
 
 /// Optional overrides exposed through the JSON advanced editor.

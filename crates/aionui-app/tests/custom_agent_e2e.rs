@@ -22,6 +22,7 @@ use std::sync::OnceLock;
 use tokio::sync::Mutex;
 
 use axum::http::StatusCode;
+use axum::{body::Body, http::Request};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -362,4 +363,123 @@ async fn test_on_save_cli_not_found_blocks_upsert() {
         agents.iter().all(|a| a["name"] != "bad"),
         "rejected create must not leave rows behind"
     );
+}
+
+#[tokio::test]
+async fn claude_cycloud_profile_roundtrip_keeps_secrets_in_provider_store() {
+    let _guard = lock_env().await;
+    unsafe {
+        std::env::set_var("AIONUI_BYPASS_PROBE", "1");
+    }
+    let (mut app, services) = build_app().await;
+    let (token, csrf) = setup_and_login(&mut app, &services, "admin", "StrongP@ss1").await;
+    let req = json_with_token(
+        "POST",
+        "/api/providers",
+        json!({
+            "id":"cycloud-profile-provider", "name":"CyCloud", "platform":"new-api",
+            "base_url":"https://genai.mlplatform.apis.platform.cycloud.jp/v1",
+            "api_key":"dummy-cycloud-secret", "models":["GLM-5.3-Flash-NVFP4"]
+        }),
+        &token,
+        &csrf,
+    );
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::CREATED);
+    let mut payload = json!({"name":"Claude Code / CyCloud GLM", "command":"sh", "claude_cycloud":{
+        "provider_id":"cycloud-profile-provider", "model":"GLM-5.3-Flash-NVFP4", "context_limit":1048576,
+        "disable_web_search":true
+    }});
+    let (status, created) = create_agent(&mut app, &token, &csrf, payload.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(created["data"]["backend"], "claude");
+    assert_eq!(created["data"]["agent_source"], "custom");
+    assert!(!created.to_string().contains("dummy-cycloud-secret"));
+    let id = created["data"]["id"].as_str().unwrap();
+    let persisted: (Option<String>, String) =
+        sqlx::query_as("SELECT env, agent_source_info FROM agent_metadata WHERE agent_id = ?")
+            .bind(id)
+            .fetch_one(services.database.pool())
+            .await
+            .unwrap();
+    assert!(!format!("{persisted:?}").contains("dummy-cycloud-secret"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&persisted.1).unwrap()["claude_cycloud"]["context_limit"],
+        1048576
+    );
+    payload["claude_cycloud"]["disable_web_search"] = json!(false);
+    let response = app
+        .clone()
+        .oneshot(json_with_token(
+            "PUT",
+            &format!("/api/agents/custom/{id}"),
+            payload.clone(),
+            &token,
+            &csrf,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        body_json(response).await["data"]["agent_source_info"]["claude_cycloud"]["disable_web_search"],
+        false
+    );
+    let (other_token, other_csrf) = setup_and_login(&mut app, &services, "other-cycloud-user", "StrongP@ss2").await;
+    let (status, error) = create_agent(&mut app, &other_token, &other_csrf, payload.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(error["error"].as_str().unwrap().contains("provider not found"));
+    payload["env"] = json!([{"name":"ANTHROPIC_API_KEY", "value":"must-not-persist"}]);
+    let (status, error) = create_agent(&mut app, &token, &csrf, payload).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(error["error"].as_str().unwrap().contains("dedicated settings"));
+    unsafe {
+        std::env::remove_var("AIONUI_BYPASS_PROBE");
+    }
+}
+
+#[tokio::test]
+async fn claude_cycloud_rejects_missing_provider_before_cli_probe() {
+    let (mut app, services) = build_app().await;
+    let (token, csrf) = setup_and_login(&mut app, &services, "admin", "StrongP@ss1").await;
+    let (status, error) = create_agent(
+        &mut app,
+        &token,
+        &csrf,
+        json!({
+            "name":"CyCloud", "command":"not-a-real-cli", "claude_cycloud":{
+                "provider_id":"missing", "model":"GLM-5.3-Flash-NVFP4"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(error["error"].as_str().unwrap().contains("provider not found"));
+}
+
+#[tokio::test]
+async fn claude_cycloud_write_requires_auth_and_csrf() {
+    let (mut app, services) = build_app().await;
+    let (token, csrf) = setup_and_login(&mut app, &services, "admin", "StrongP@ss1").await;
+    let body = json!({"name":"CyCloud", "command":"claude", "claude_cycloud":{
+        "provider_id":"p", "model":"GLM-5.3-Flash-NVFP4"
+    }});
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/agents/custom")
+        .header("content-type", "application/json")
+        .header("x-csrf-token", &csrf)
+        .header("cookie", format!("aionui-csrf-token={csrf}"))
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(request).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/agents/custom")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    assert_eq!(app.oneshot(request).await.unwrap().status(), StatusCode::FORBIDDEN);
 }

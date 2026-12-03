@@ -29,6 +29,7 @@ pub struct AgentService {
     broadcaster: Arc<dyn EventBroadcaster>,
     provider_health: ProviderHealthCheckService,
     availability: AgentAvailabilityService,
+    pub(super) provider_repo: Arc<dyn IProviderRepository>,
 }
 
 impl AgentService {
@@ -40,12 +41,13 @@ impl AgentService {
         data_dir: PathBuf,
     ) -> Arc<Self> {
         let provider_health = ProviderHealthCheckService::new(provider_repo.clone(), encryption_key, data_dir.clone());
-        let availability = AgentAvailabilityService::new(registry.clone(), provider_repo);
+        let availability = AgentAvailabilityService::new(registry.clone(), provider_repo.clone());
         Arc::new(Self {
             registry,
             broadcaster,
             provider_health,
             availability,
+            provider_repo,
         })
     }
 

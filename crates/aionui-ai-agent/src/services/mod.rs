@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod availability;
+pub(crate) mod claude_cycloud;
 pub mod custom;
 pub mod provider_health;
 pub mod remote;

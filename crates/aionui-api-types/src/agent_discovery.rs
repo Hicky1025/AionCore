@@ -43,6 +43,8 @@ pub struct AgentEnvEntry {
 /// package it came from).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AgentSourceInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_cycloud: Option<crate::ClaudeCycloudProfile>,
     /// Primary CLI binary checked for availability.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binary_name: Option<String>,

@@ -2,7 +2,6 @@ use std::time::Duration;
 
 use aionui_api_types::AgentMetadata;
 use aionui_runtime::{Builder, resolve_command_path};
-#[cfg(test)]
 use std::path::PathBuf;
 
 /// Inline (startup) `--version` budget. Bounds backend readiness; agents that
@@ -104,8 +103,7 @@ pub(crate) async fn validate_with_budget(meta: &AgentMetadata, budget: Duration)
     validate_version_with_timeout(&path, budget).await
 }
 
-#[cfg(test)]
-async fn resolve_and_validate_command(command: &str) -> Result<PathBuf, ProbeFailure> {
+pub(crate) async fn resolve_and_validate_command(command: &str) -> Result<PathBuf, ProbeFailure> {
     let path = resolve_command_path(command).ok_or_else(|| ProbeFailure::CommandNotFound {
         command: command.to_owned(),
     })?;
