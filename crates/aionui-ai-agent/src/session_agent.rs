@@ -1843,6 +1843,9 @@ pub async fn build_antigravity_instance(
     Ok(crate::agent_task::AgentInstance::Session(task))
 }
 
+/// Invocation-scoped Claude settings that hide synced claude.ai account skills.
+const CLAUDE_HIDE_ACCOUNT_SKILLS_SETTINGS: &str = r#"{"syncClaudeAiSkills":false}"#;
+
 /// claude/codex session started through the ACP factory is byte-equivalent to one
 /// started through the clean-slate registry.
 pub async fn build_session_instance(
@@ -1993,6 +1996,23 @@ pub async fn build_session_instance(
             .extra_args
             .extend(["--thinking-display".to_string(), "summarized".to_string()]);
         tracing::info!(conv_id = %conversation_id, "claude: requesting summarized thinking display");
+    }
+
+    // Keep the user's claude.ai account skills out of AionUi sessions. Other
+    // Claude clients (Claude Desktop, SDK hosts) sync them into
+    // `~/.claude/skills/synced`, and a plain CLI launch lists every one of them
+    // next to the skills this conversation selected. Scoped to this invocation
+    // with the CLI's own switch, so nothing on disk moves and the other clients
+    // keep their sync. Verified on Claude Code 2.1.318: `system/init` drops
+    // exactly the `anthropic-skills:*` entries and lists the conversation's
+    // `--plugin-dir` skills unchanged; `settings.json` docs for
+    // `syncClaudeAiSkills` describe the `--settings` scope as "blocked and hidden
+    // ... for that invocation only (nothing is moved)".
+    if backend_label == "claude" {
+        session_config.extra_args.extend([
+            "--settings".to_string(),
+            CLAUDE_HIDE_ACCOUNT_SKILLS_SETTINGS.to_string(),
+        ]);
     }
 
     // Spawn env (legacy spawn-surface parity, claude AND codex).
@@ -4837,6 +4857,51 @@ mod build_mapping_tests {
             has_command_override: false,
             env_override_key_count: 0,
         }
+    }
+
+    #[tokio::test]
+    async fn direct_claude_spawn_hides_synced_account_skills_for_this_invocation() {
+        let config = AcpBuildExtra {
+            backend: Some("claude".into()),
+            ..Default::default()
+        };
+        let metadata = test_metadata(Some("claude"), None);
+        let broadcaster: Arc<dyn EventBroadcaster> = Arc::new(aionui_realtime::BroadcastEventBus::new(16));
+        let spawner = Arc::new(RecordingFailSpawner::default());
+        let _ = build_session_instance(
+            "claude",
+            SessionBuildInputs {
+                conversation_id: "conv-account-skills".into(),
+                user_id: "user-1".into(),
+                workspace: std::env::current_dir()
+                    .expect("current directory")
+                    .to_string_lossy()
+                    .into_owned(),
+                config: &config,
+                metadata: &metadata,
+                skill_delivery: Default::default(),
+                session_snapshot: None,
+                backend_session_id: None,
+                mcp_server_repo: None,
+                runtime_env: &[],
+                broadcaster,
+                catalog_writeback: None,
+                acp_session_repo: None,
+                prompt_dump_dir: None,
+                permission_hook_body: None,
+            },
+            spawner.clone(),
+        )
+        .await;
+        let command = spawner.last_command().expect("direct backend must reach spawn");
+        let settings = command
+            .args
+            .windows(2)
+            .find(|pair| pair[0] == "--settings")
+            .map(|pair| pair[1].clone())
+            .expect("claude spawn must carry invocation-scoped --settings");
+        let parsed: serde_json::Value = serde_json::from_str(&settings).expect("valid settings JSON");
+        assert_eq!(parsed, serde_json::json!({ "syncClaudeAiSkills": false }));
     }
 
     struct DirectMcpRepo {
