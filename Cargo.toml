@@ -72,6 +72,7 @@ aion-types = { path = "../aionrs/crates/aion-types" }
 aion-protocol = { path = "../aionrs/crates/aion-protocol" }
 aion-config = { path = "../aionrs/crates/aion-config" }
 aion-mcp = { path = "../aionrs/crates/aion-mcp" }
+aion-tools = { path = "../aionrs/crates/aion-tools" }
 
 # Core framework
 tokio = { version = "1", features = ["full"] }

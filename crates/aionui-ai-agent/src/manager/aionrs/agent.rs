@@ -31,6 +31,7 @@ use crate::agent_runtime::AgentRuntime;
 use crate::agent_task::IAgentTask;
 use crate::capability::backend_output_sink::BackendOutputSink;
 use crate::capability::backend_protocol_sink::BackendProtocolSink;
+use crate::capability::genai_search::{GenaiWebSearch, SKILL as GENAI_SEARCH_SKILL};
 use crate::capability::image_input::resolve_image_input_capability;
 use crate::dev_prompt_dump::{AgentFinalInputDump, dump_agent_final_input};
 use crate::error::AgentError;
@@ -209,6 +210,19 @@ impl AionrsAgentManager {
         };
 
         let mut config = resolve_aionui_config(&cli_args)?;
+        let web_search = GenaiWebSearch::for_model(
+            config_extra.base_url.as_deref(),
+            &config_extra.model,
+            &config_extra.api_key,
+        )
+        .map_err(AgentError::internal)?;
+        if web_search.is_some() {
+            config.system_prompt = Some(format!(
+                "{}\n\n<genai-web-search-skill>\n{}\n</genai-web-search-skill>",
+                config.system_prompt.take().unwrap_or_default(),
+                GENAI_SEARCH_SKILL
+            ));
+        }
         apply_context_limit(&mut config.compact, config_extra.context_limit);
         info!(
             conversation_id = %conversation_id,
@@ -258,6 +272,13 @@ impl AionrsAgentManager {
             .map_err(|e| AgentError::internal(format!("Agent bootstrap failed: {e}")))?;
 
         let mut engine = result.engine;
+        if let Some(tool) = web_search {
+            if engine.registry_mut().get("WebSearch").is_some() {
+                return Err(AgentError::bad_request("WebSearch tool name is already registered"));
+            }
+            engine.registry_mut().register(Box::new(tool));
+            info!(conversation_id = %conversation_id, "Enabled GenAI web-search skill and tool");
+        }
         if !is_resume && let Err(e) = engine.init_session(&provider_label, &workspace, Some(&conversation_id)) {
             error!(
                 conversation_id = %conversation_id,

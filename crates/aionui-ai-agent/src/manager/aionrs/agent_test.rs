@@ -377,3 +377,33 @@ fn large_context_limit_keeps_normal_reserves() {
     assert_eq!(compact.output_reserve, 20000);
     assert_eq!(compact.autocompact_buffer, 13000);
 }
+
+#[tokio::test]
+async fn genai_glm_runtimes_register_search_automatically_without_mcp_selection() {
+    let root = tempfile::tempdir().unwrap();
+    for (index, model) in ["GLM-5.3-Flash-NVFP4", "Qwen-test"].iter().enumerate() {
+        let mut config = make_test_config();
+        config.provider = "openai".into();
+        config.model = model.to_string();
+        config.base_url = Some("https://genai.mlplatform.apis.platform.cycloud.jp/v1".into());
+        config.session_directory = root.path().join("sessions");
+        let agent = AionrsAgentManager::new(
+            format!("search-{index}"),
+            root.path().to_string_lossy().into_owned(),
+            config,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            agent
+                .engine
+                .lock()
+                .await
+                .tool_names()
+                .iter()
+                .any(|name| name == "WebSearch"),
+            index == 0
+        );
+    }
+}
