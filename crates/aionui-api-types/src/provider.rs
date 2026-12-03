@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use aion_types::generation::GenerationSettings;
 use serde::{Deserialize, Serialize};
 
 use aionui_common::ProtocolType;
@@ -48,8 +49,10 @@ pub enum ModelImageInputCapability {
 /// User-configured overrides for one model.
 ///
 /// Missing values retain automatic capability and protocol resolution.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ModelSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<GenerationSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_input: Option<ModelImageInputCapability>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

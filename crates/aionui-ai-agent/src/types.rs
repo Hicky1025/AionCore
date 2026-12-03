@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use aion_config::compat::OpenAiApiMode;
+use aion_types::generation::GenerationSettings;
 use aion_types::message::ImageInputCapability;
 use serde::{Deserialize, Serialize};
 
@@ -121,6 +122,7 @@ impl RuntimeCapabilities {
 /// Provider-specific compat overrides resolved in the factory.
 #[derive(Debug, Clone, Default)]
 pub struct AionrsCompatOverrides {
+    pub(crate) generation: Option<GenerationSettings>,
     pub(crate) openai_api_mode: Option<OpenAiApiMode>,
     pub(crate) image_input: Option<ImageInputCapability>,
     pub max_tokens_field: Option<String>,

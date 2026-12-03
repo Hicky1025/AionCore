@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use aionui_api_types::{CreateProviderRequest, ProviderResponse, UpdateProviderRequest};
+use aionui_api_types::{
+    CreateProviderRequest, ModelOpenAiApiMode, ModelSettings, ProviderResponse, UpdateProviderRequest,
+};
 use aionui_common::{decrypt_string, encrypt_string};
 use aionui_db::{CreateProviderParams, IProviderRepository, UpdateProviderParams, models::Provider};
 use serde::de::DeserializeOwned;
@@ -34,6 +36,7 @@ impl ProviderService {
     /// ids must be preserved.
     pub async fn create(&self, user_id: &str, req: CreateProviderRequest) -> Result<ProviderResponse, SystemError> {
         validate_create_request(&req)?;
+        validate_generation_settings(&req.model_settings)?;
 
         let encrypted_key = encrypt_string(&req.api_key, &self.encryption_key)?;
         let models_json = serialize_json(&req.models, "models")?;
@@ -76,6 +79,9 @@ impl ProviderService {
         req: UpdateProviderRequest,
     ) -> Result<ProviderResponse, SystemError> {
         validate_update_request(&req)?;
+        if let Some(settings) = &req.model_settings {
+            validate_generation_settings(settings)?;
+        }
 
         let encrypted_key = req
             .api_key
@@ -298,6 +304,22 @@ fn validate_base_url(url: &str) -> Result<(), SystemError> {
     Ok(())
 }
 
+fn validate_generation_settings(settings: &HashMap<String, ModelSettings>) -> Result<(), SystemError> {
+    for model in settings.values() {
+        if let Some(generation) = &model.generation {
+            generation
+                .validate()
+                .map_err(|error| SystemError::BadRequest(error.into()))?;
+            if model.openai_api_mode == Some(ModelOpenAiApiMode::Responses) {
+                return Err(SystemError::BadRequest(
+                    "Generation overrides require OpenAI Chat Completions".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,6 +364,32 @@ mod tests {
             bedrock_config: None,
             is_full_url: false,
         }
+    }
+
+    #[tokio::test]
+    async fn generation_settings_survive_storage_and_invalid_values_are_rejected() {
+        let service = setup().await;
+        let mut req = sample_create_request();
+        req.platform = "custom".into();
+        req.model_settings =
+            serde_json::from_value(serde_json::json!({"glm":{"generation":{"temperature":0,"enable_thinking":false}}}))
+                .unwrap();
+        let saved = service.create(TEST_USER_ID, req.clone()).await.unwrap();
+        let listed = service.list(TEST_USER_ID).await.unwrap();
+        assert_eq!(listed[0].model_settings, saved.model_settings);
+        let generation = listed[0].model_settings["glm"].generation.as_ref().unwrap();
+        assert_eq!(generation.temperature, Some(0.0));
+        assert_eq!(generation.enable_thinking, Some(false));
+        req.model_settings
+            .get_mut("glm")
+            .unwrap()
+            .generation
+            .as_mut()
+            .unwrap()
+            .temperature = Some(3.0);
+        assert!(
+            matches!(service.create(TEST_USER_ID, req).await.unwrap_err(), SystemError::BadRequest(message) if message.contains("temperature"))
+        );
     }
 
     // -- id validation tests --

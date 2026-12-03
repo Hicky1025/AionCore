@@ -5,6 +5,7 @@ use std::sync::Arc;
 use aion_agent::session::{ForkBoundary, Session, SessionManager};
 use aion_config::compat::OpenAiApiMode;
 use aion_config::config::{McpServerConfig, TransportType};
+use aion_types::generation::GenerationSettings;
 use aion_types::message::ImageInputCapability;
 use aionui_api_types::{
     AionrsBuildExtra, ForkSpec, ModelImageInputCapability, ModelOpenAiApiMode, ModelSettings, SessionMcpServer,
@@ -153,6 +154,14 @@ pub(super) async fn build(
         model_overrides.openai_api_mode,
     );
     compat_overrides.image_input = model_overrides.image_input;
+    compat_overrides.generation = model_overrides.generation;
+    if compat_overrides.generation.is_some()
+        && (provider != "openai" || compat_overrides.openai_api_mode == Some(OpenAiApiMode::Responses))
+    {
+        return Err(AgentError::bad_request(
+            "Generation overrides require OpenAI Chat Completions",
+        ));
+    }
 
     if provider == "openai" {
         info!(
@@ -486,8 +495,9 @@ fn rewrite_openai_api_url(url: &str, mode: OpenAiApiMode) -> Option<String> {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct ModelCompatOverrides {
+    pub(crate) generation: Option<GenerationSettings>,
     pub(crate) image_input: Option<ImageInputCapability>,
     pub(crate) openai_api_mode: Option<OpenAiApiMode>,
 }
@@ -503,7 +513,11 @@ pub(crate) fn resolve_model_compat_overrides(
         return Ok(ModelCompatOverrides::default());
     };
 
+    if let Some(generation) = &settings.generation {
+        generation.validate().map_err(AgentError::bad_request)?;
+    }
     Ok(ModelCompatOverrides {
+        generation: settings.generation.clone(),
         image_input: settings.image_input.map(|value| match value {
             ModelImageInputCapability::Supported => ImageInputCapability::Supported,
             ModelImageInputCapability::Unsupported => ImageInputCapability::Unsupported,

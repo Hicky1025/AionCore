@@ -136,3 +136,24 @@ fn explicit_api_mode_keeps_unrecognized_complete_url_but_controls_wire_format() 
     assert_eq!(compat.api_path.as_deref(), Some(""));
     assert_eq!(compat.openai_api_mode, Some(OpenAiApiMode::Responses));
 }
+
+#[test]
+fn generation_settings_are_resolved_per_model_and_validated() {
+    let overrides = resolve_model_compat_overrides(
+        "glm",
+        r#"{"glm":{"generation":{"temperature":0,"enable_thinking":false,"reasoning_effort":"high"}}}"#,
+    )
+    .unwrap();
+    let generation = overrides.generation.unwrap();
+    assert_eq!(generation.temperature, Some(0.0));
+    assert_eq!(generation.enable_thinking, Some(false));
+    assert_eq!(generation.reasoning_effort.as_deref(), Some("high"));
+    assert!(
+        resolve_model_compat_overrides("other", r#"{"glm":{"generation":{"temperature":0}}}"#)
+            .unwrap()
+            .generation
+            .is_none()
+    );
+    let error = resolve_model_compat_overrides("glm", r#"{"glm":{"generation":{"temperature":3}}}"#).unwrap_err();
+    assert!(error.to_string().contains("temperature"));
+}
