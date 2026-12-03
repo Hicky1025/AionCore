@@ -135,6 +135,27 @@ pub(super) async fn build(
     if let Some(backend_label) = config.backend.as_deref()
         && matches!(route_for_backend(Some(backend_label)), BackendRoute::DirectCli)
     {
+        // No prompt pipeline on this route: a row without its own channel (a
+        // custom agent) would otherwise get no skills at all.
+        let builtin = deps
+            .agent_registry
+            .find_builtin_by_backend_for_user(&ctx.user_id, backend_label)
+            .await;
+        let delivery_meta = aionui_api_types::AgentMetadata {
+            skill_delivery: crate::skill_delivery_plan::direct_cli_delivery(
+                meta.skill_delivery.as_ref(),
+                builtin.as_ref().and_then(|row| row.skill_delivery.as_ref()),
+            ),
+            ..meta.clone()
+        };
+        if delivery_meta.skill_delivery != meta.skill_delivery {
+            tracing::info!(
+                conversation_id = %ctx.conversation_id,
+                backend = %backend_label,
+                "skill_delivery: row declares no direct-CLI channel; using the builtin vendor declaration"
+            );
+        }
+        let meta = delivery_meta;
         let delivery = crate::factory::resolve_skill_delivery(
             deps.as_ref(),
             &ctx.user_id,

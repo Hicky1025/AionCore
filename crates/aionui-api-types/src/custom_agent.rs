@@ -119,7 +119,9 @@ mod tests {
     /// in and have it silently discarded — worse than it being unsupported,
     /// because there is no feedback. It is also a vendor capability declaration
     /// that belongs to the registry/probe, not a user preference: a custom agent
-    /// with no declaration falls to `injected`, which works.
+    /// with no declaration falls to `injected` on the ACP route, and on the
+    /// direct-CLI route (claude/codex) takes its vendor's builtin declaration
+    /// (`skill_delivery_plan::direct_cli_delivery`).
     ///
     /// Opening this up must be a single change that touches both repositories.
     #[test]

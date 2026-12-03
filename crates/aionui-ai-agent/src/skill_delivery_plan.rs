@@ -143,6 +143,22 @@ fn substitute_scalar(
     out
 }
 
+/// Delivery for a session on the direct-CLI route (claude/codex `SessionAgentTask`).
+///
+/// That route has no prompt pipeline, so `injected` reaches the CLI as nothing:
+/// no index is prepended and no flag is passed. Every agent on a direct-CLI
+/// backend runs the same vendor adapter and binary contract, so a row that
+/// declares no channel of its own (a custom agent cannot declare one) takes
+/// its vendor's builtin declaration. An explicit non-injected declaration on
+/// the row itself always wins.
+pub fn direct_cli_delivery(own: Option<&SkillDelivery>, builtin: Option<&SkillDelivery>) -> Option<SkillDelivery> {
+    let own_is_injected = own.is_none_or(|delivery| delivery.mode == SkillDeliveryMode::Injected);
+    match builtin {
+        Some(vendor) if own_is_injected && vendor.mode != SkillDeliveryMode::Injected => Some(vendor.clone()),
+        _ => own.cloned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,5 +314,51 @@ mod tests {
             "allow-listing does not depend on the view directory"
         );
         assert!(plan.protocol_skills_root.is_none());
+    }
+
+    fn argv_claude() -> SkillDelivery {
+        SkillDelivery {
+            mode: SkillDeliveryMode::Argv,
+            args: vec!["--plugin-dir".into(), "{skill_view_dir}".into()],
+            allow_dir_args: vec!["--add-dir".into(), "{skill_dir}".into()],
+            method: None,
+        }
+    }
+
+    /// A custom claude agent has no declaration (NULL reads as injected). On the
+    /// direct-CLI route that delivered no skills at all; it must take the
+    /// vendor's argv channel and end up with the same flags as the builtin.
+    #[test]
+    fn direct_cli_custom_agent_without_a_declaration_takes_the_vendor_channel() {
+        let vendor = argv_claude();
+        for own in [None, Some(SkillDelivery::injected_default())] {
+            let delivery = direct_cli_delivery(own.as_ref(), Some(&vendor));
+            assert_eq!(delivery.as_ref(), Some(&vendor), "own={own:?}");
+            let plan = plan_skill_delivery(input(delivery.unwrap()));
+            assert_eq!(plan.mode, SkillDeliveryMode::Argv);
+            assert!(
+                plan.extra_args
+                    .windows(2)
+                    .any(|w| w == ["--plugin-dir", "/data/session-skills/u/c"])
+            );
+            assert!(plan.extra_args.windows(2).any(|w| w == ["--add-dir", "/src/cron"]));
+        }
+    }
+
+    #[test]
+    fn direct_cli_own_declaration_wins_and_injected_vendor_changes_nothing() {
+        let own = SkillDelivery {
+            mode: SkillDeliveryMode::Protocol,
+            args: Vec::new(),
+            allow_dir_args: Vec::new(),
+            method: Some("skills/extraRoots/set".into()),
+        };
+        assert_eq!(direct_cli_delivery(Some(&own), Some(&argv_claude())), Some(own));
+        let injected = SkillDelivery::injected_default();
+        assert_eq!(
+            direct_cli_delivery(Some(&injected), Some(&SkillDelivery::injected_default())),
+            Some(injected)
+        );
+        assert_eq!(direct_cli_delivery(None, None), None);
     }
 }
