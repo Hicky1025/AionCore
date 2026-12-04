@@ -2053,6 +2053,9 @@ pub async fn build_session_instance(
     if let Some(profile) = &metadata.agent_source_info.claude_cycloud {
         crate::services::claude_cycloud::configure_session(profile, &mut session_config);
     }
+    if let Some(profile) = &metadata.agent_source_info.codex_cycloud {
+        crate::services::codex_cycloud::configure_session(profile, &metadata.env, &mut session_config)?;
+    }
 
     // GAP #6 — codex sandbox + approval policy resolved from the requested mode
     // (clean-slate codex_sandbox_for_mode / codex_approval_for_mode). A full-access
@@ -2195,7 +2198,10 @@ fn resolve_session_cli_program(
     backend_label: &str,
     metadata: &aionui_api_types::AgentMetadata,
 ) -> Option<std::path::PathBuf> {
-    if metadata.has_command_override || metadata.agent_source_info.claude_cycloud.is_some() {
+    if metadata.has_command_override
+        || metadata.agent_source_info.claude_cycloud.is_some()
+        || metadata.agent_source_info.codex_cycloud.is_some()
+    {
         return metadata.resolved_command.clone().or_else(|| {
             metadata
                 .command

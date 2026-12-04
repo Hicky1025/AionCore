@@ -93,6 +93,41 @@ pub(super) async fn build(
         tracing::info!(agent_id = %meta.id, model = %profile.model, "resolved isolated Claude CyCloud profile");
     }
 
+    if let Some(profile) = &meta.agent_source_info.codex_cycloud {
+        use sha2::{Digest, Sha256};
+        let provider =
+            crate::services::codex_cycloud::load_provider(deps.provider_repo.as_ref(), &ctx.user_id, profile).await?;
+        let api_key = aionui_common::decrypt_string(&provider.api_key_encrypted, &deps.encryption_key)
+            .map_err(|_| AgentError::internal("Could not decrypt Codex CyCloud credential"))?;
+        let scope = format!(
+            "{:x}",
+            Sha256::digest(format!("{}\0{}", ctx.user_id, meta.id).as_bytes())
+        );
+        let profile_dir = deps.data_dir.join("codex-cycloud").join(scope);
+        tokio::fs::create_dir_all(&profile_dir)
+            .await
+            .map_err(|_| AgentError::internal("Could not create Codex CyCloud profile directory"))?;
+        let catalog_path = profile_dir.join("models.json");
+        let catalog = serde_json::to_vec_pretty(&crate::services::codex_cycloud::model_catalog(profile))
+            .map_err(|_| AgentError::internal("Could not encode Codex CyCloud model catalog"))?;
+        tokio::fs::write(&catalog_path, catalog)
+            .await
+            .map_err(|_| AgentError::internal("Could not write Codex CyCloud model catalog"))?;
+        let isolated_home = (!profile.inherit_codex_login).then(|| profile_dir.join("home"));
+        if let Some(home) = &isolated_home {
+            tokio::fs::create_dir_all(home)
+                .await
+                .map_err(|_| AgentError::internal("Could not create Codex CyCloud home directory"))?;
+        }
+        meta.env.extend(crate::services::codex_cycloud::environment(
+            profile,
+            api_key,
+            catalog_path.to_string_lossy().into_owned(),
+            isolated_home.map(|home| home.to_string_lossy().into_owned()),
+        )?);
+        tracing::info!(agent_id = %meta.id, model = %profile.model, "resolved Codex CyCloud profile");
+    }
+
     // Trust the catalog row over the client-supplied `backend` when an
     // `agent_id` was provided. The frontend collapses row-scoped rows
     // (custom ACP / remote) to a shared `custom`/`remote` slot string,

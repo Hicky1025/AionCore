@@ -54,6 +54,9 @@ impl AgentService {
         if let Some(profile) = &req.claude_cycloud {
             super::claude_cycloud::load_provider(self.provider_repo.as_ref(), user_id, profile).await?;
         }
+        if let Some(profile) = &req.codex_cycloud {
+            super::codex_cycloud::load_provider(self.provider_repo.as_ref(), user_id, profile).await?;
+        }
         probe_or_reject(&req).await?;
 
         let id = generate_short_id();
@@ -80,14 +83,22 @@ impl AgentService {
                 "Only custom agents can be edited via this endpoint",
             ));
         }
+        let existing_info = existing
+            .agent_source_info
+            .as_deref()
+            .and_then(|info| serde_json::from_str::<aionui_api_types::AgentSourceInfo>(info).ok());
         if let Some(profile) = &req.claude_cycloud {
             super::claude_cycloud::load_provider(self.provider_repo.as_ref(), user_id, profile).await?;
-        } else if existing.agent_source_info.as_deref().is_some_and(|info| {
-            serde_json::from_str::<aionui_api_types::AgentSourceInfo>(info)
-                .is_ok_and(|info| info.claude_cycloud.is_some())
-        }) {
+        } else if existing_info.as_ref().is_some_and(|info| info.claude_cycloud.is_some()) {
             return Err(AgentError::bad_request(
                 "Use the Claude CyCloud profile editor for this agent",
+            ));
+        }
+        if let Some(profile) = &req.codex_cycloud {
+            super::codex_cycloud::load_provider(self.provider_repo.as_ref(), user_id, profile).await?;
+        } else if existing_info.as_ref().is_some_and(|info| info.codex_cycloud.is_some()) {
+            return Err(AgentError::bad_request(
+                "Use the Codex CyCloud profile editor for this agent",
             ));
         }
         probe_or_reject(&req).await?;
@@ -177,11 +188,19 @@ impl AgentService {
             .transpose()?;
 
         let mut source_info = serde_json::json!({
-            "binary_name": if req.claude_cycloud.is_some() { req.command.trim() } else { first_token(&req.command) },
+            "binary_name": if req.claude_cycloud.is_some() || req.codex_cycloud.is_some() {
+                req.command.trim()
+            } else {
+                first_token(&req.command)
+            },
         });
         if let Some(profile) = &req.claude_cycloud {
             source_info["claude_cycloud"] = serde_json::to_value(profile)
                 .map_err(|_| AgentError::internal("Could not encode Claude CyCloud profile"))?;
+        }
+        if let Some(profile) = &req.codex_cycloud {
+            source_info["codex_cycloud"] = serde_json::to_value(profile)
+                .map_err(|_| AgentError::internal("Could not encode Codex CyCloud profile"))?;
         }
         let source_info_json = source_info.to_string();
 
@@ -192,7 +211,13 @@ impl AgentService {
             name_i18n: None,
             description: advanced.description.as_deref(),
             description_i18n: None,
-            backend: req.claude_cycloud.as_ref().map(|_| "claude"),
+            backend: if req.claude_cycloud.is_some() {
+                Some("claude")
+            } else if req.codex_cycloud.is_some() {
+                Some("codex")
+            } else {
+                None
+            },
             agent_type: "acp",
             agent_source: "custom",
             agent_source_info: Some(&source_info_json),
@@ -205,6 +230,8 @@ impl AgentService {
             behavior_policy: behavior_policy_json.as_deref(),
             yolo_id: if req.claude_cycloud.is_some() {
                 Some("bypassPermissions")
+            } else if req.codex_cycloud.is_some() {
+                Some("agent-full-access")
             } else {
                 advanced.yolo_id.as_deref()
             },
@@ -244,6 +271,16 @@ fn validate_upsert(req: &CustomAgentUpsertRequest) -> Result<(), AgentError> {
     if req.command.trim().is_empty() {
         return Err(AgentError::bad_request("command must not be empty"));
     }
+    if req.claude_cycloud.is_some() && req.codex_cycloud.is_some() {
+        return Err(AgentError::bad_request(
+            "claude_cycloud and codex_cycloud cannot be combined",
+        ));
+    }
+    if req.codex_cycloud.is_some() && (!req.args.is_empty() || !req.env.is_empty() || req.advanced.is_some()) {
+        return Err(AgentError::bad_request(
+            "Codex CyCloud profiles use dedicated settings; args, env and advanced must be empty",
+        ));
+    }
     if req.claude_cycloud.is_some() && (!req.args.is_empty() || !req.env.is_empty() || req.advanced.is_some()) {
         return Err(AgentError::bad_request(
             "Claude CyCloud profiles use dedicated settings; args, env and advanced must be empty",
@@ -263,7 +300,7 @@ async fn probe_or_reject(req: &CustomAgentUpsertRequest) -> Result<(), AgentErro
         return Ok(());
     }
 
-    if req.claude_cycloud.is_some() {
+    if req.claude_cycloud.is_some() || req.codex_cycloud.is_some() {
         return crate::cli_probe::resolve_and_validate_command(req.command.trim())
             .await
             .map(|_| ())

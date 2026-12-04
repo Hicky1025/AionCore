@@ -50,6 +50,8 @@ pub struct CustomAgentUpsertRequest {
     pub advanced: Option<CustomAgentAdvancedOverrides>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_cycloud: Option<ClaudeCycloudProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_cycloud: Option<CodexCycloudProfile>,
 }
 
 /// A direct Claude Code profile backed by an encrypted, user-owned provider.
@@ -65,6 +67,34 @@ pub struct ClaudeCycloudProfile {
 }
 
 fn disable_web_search_by_default() -> bool {
+    true
+}
+
+/// A direct Codex CLI profile that talks to CyCloud GenAI through the Responses
+/// API. The API key stays in the encrypted provider table; the profile only
+/// names the provider.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CodexCycloudProfile {
+    pub provider_id: String,
+    pub model: String,
+    /// Client-side window used by Codex for compaction. Defaults to 1,048,576.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_limit: Option<NonZeroU32>,
+    /// Pass `web_search = "live"` to Codex. Enabled by default.
+    #[serde(default = "enable_web_search_by_default")]
+    pub web_search: bool,
+    /// Keep using the user's normal `CODEX_HOME` so ChatGPT-login connectors
+    /// (Google Drive, web browsing) stay available. When false, Codex runs in
+    /// a profile-private home without those connectors.
+    #[serde(default = "inherit_codex_login_by_default")]
+    pub inherit_codex_login: bool,
+}
+
+fn enable_web_search_by_default() -> bool {
+    true
+}
+
+fn inherit_codex_login_by_default() -> bool {
     true
 }
 

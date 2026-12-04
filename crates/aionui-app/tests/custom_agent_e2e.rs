@@ -437,6 +437,105 @@ async fn claude_cycloud_profile_roundtrip_keeps_secrets_in_provider_store() {
 }
 
 #[tokio::test]
+async fn codex_cycloud_profile_roundtrip_keeps_secrets_in_provider_store() {
+    let _guard = lock_env().await;
+    unsafe {
+        std::env::set_var("AIONUI_BYPASS_PROBE", "1");
+    }
+    let (mut app, services) = build_app().await;
+    let (token, csrf) = setup_and_login(&mut app, &services, "admin", "StrongP@ss1").await;
+    let req = json_with_token(
+        "POST",
+        "/api/providers",
+        json!({
+            "id":"codex-cycloud-provider", "name":"CyCloud", "platform":"new-api",
+            "base_url":"https://genai.mlplatform.apis.platform.cycloud.jp/v1",
+            "api_key":"dummy-cycloud-secret", "models":["GLM-5.3-Flash-NVFP4"]
+        }),
+        &token,
+        &csrf,
+    );
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::CREATED);
+    let mut payload = json!({"name":"Codex / CyCloud GLM", "command":"sh", "codex_cycloud":{
+        "provider_id":"codex-cycloud-provider", "model":"GLM-5.3-Flash-NVFP4", "context_limit":1048576
+    }});
+    let (status, created) = create_agent(&mut app, &token, &csrf, payload.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(created["data"]["backend"], "codex");
+    assert_eq!(created["data"]["agent_source"], "custom");
+    assert_eq!(created["data"]["yolo_id"], "agent-full-access");
+    assert!(!created.to_string().contains("dummy-cycloud-secret"));
+    let id = created["data"]["id"].as_str().unwrap();
+    let persisted: (Option<String>, String) =
+        sqlx::query_as("SELECT env, agent_source_info FROM agent_metadata WHERE agent_id = ?")
+            .bind(id)
+            .fetch_one(services.database.pool())
+            .await
+            .unwrap();
+    assert!(!format!("{persisted:?}").contains("dummy-cycloud-secret"));
+    let info = serde_json::from_str::<Value>(&persisted.1).unwrap();
+    assert_eq!(info["codex_cycloud"]["context_limit"], 1048576);
+    // Defaults are applied and persisted so the editor can show them.
+    assert_eq!(info["codex_cycloud"]["web_search"], true);
+    assert_eq!(info["codex_cycloud"]["inherit_codex_login"], true);
+    payload["codex_cycloud"]["web_search"] = json!(false);
+    let response = app
+        .clone()
+        .oneshot(json_with_token(
+            "PUT",
+            &format!("/api/agents/custom/{id}"),
+            payload.clone(),
+            &token,
+            &csrf,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        body_json(response).await["data"]["agent_source_info"]["codex_cycloud"]["web_search"],
+        false
+    );
+    // A profile agent cannot be downgraded to a plain custom agent.
+    let (status, error) = {
+        let response = app
+            .clone()
+            .oneshot(json_with_token(
+                "PUT",
+                &format!("/api/agents/custom/{id}"),
+                json!({"name":"plain", "command":"sh"}),
+                &token,
+                &csrf,
+            ))
+            .await
+            .unwrap();
+        (response.status(), body_json(response).await)
+    };
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("Codex CyCloud profile editor")
+    );
+    let (other_token, other_csrf) = setup_and_login(&mut app, &services, "other-codex-user", "StrongP@ss2").await;
+    let (status, error) = create_agent(&mut app, &other_token, &other_csrf, payload.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(error["error"].as_str().unwrap().contains("provider not found"));
+    payload["env"] = json!([{"name":"CYCLOUD_GENAI_API_KEY", "value":"must-not-persist"}]);
+    let (status, error) = create_agent(&mut app, &token, &csrf, payload.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(error["error"].as_str().unwrap().contains("dedicated settings"));
+    payload["env"] = json!([]);
+    payload["claude_cycloud"] = json!({"provider_id":"codex-cycloud-provider", "model":"GLM-5.3-Flash-NVFP4"});
+    let (status, error) = create_agent(&mut app, &token, &csrf, payload).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(error["error"].as_str().unwrap().contains("cannot be combined"));
+    unsafe {
+        std::env::remove_var("AIONUI_BYPASS_PROBE");
+    }
+}
+
+#[tokio::test]
 async fn claude_cycloud_rejects_missing_provider_before_cli_probe() {
     let (mut app, services) = build_app().await;
     let (token, csrf) = setup_and_login(&mut app, &services, "admin", "StrongP@ss1").await;
